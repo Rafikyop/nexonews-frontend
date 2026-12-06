@@ -1,0 +1,78 @@
+version: 2.1
+
+jobs:
+  build-and-test:
+    machine:
+      image: ubuntu-2404:current
+
+    resource_class: medium
+
+    environment:
+      COMPOSE_PROJECT_NAME: nexonewscircleci
+      POSTGRES_DB: nexonews_ci
+      POSTGRES_USER: nexonews_app
+
+    steps:
+      - checkout
+
+      - run:
+          name: Verificar Docker y variables
+          command: |
+            docker version
+            docker compose version
+            test -n "${POSTGRES_PASSWORD:-}" || {
+              echo "ERROR: Falta POSTGRES_PASSWORD en CircleCI"
+              exit 1
+            }
+
+      - run:
+          name: Validar Docker Compose
+          command: docker compose config --quiet
+
+      - run:
+          name: Construir imagenes Docker
+          command: docker compose build
+
+      - run:
+          name: Iniciar servicios
+          command: |
+            docker compose up -d --wait --wait-timeout 180
+            docker compose ps
+
+      - run:
+          name: Preparar PostgreSQL
+          command: |
+            docker compose exec -T db psql \
+              -v ON_ERROR_STOP=1 \
+              -U "$POSTGRES_USER" \
+              -d "$POSTGRES_DB" \
+              -c "CREATE TABLE IF NOT EXISTS noticias (
+                id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                titulo VARCHAR(200) NOT NULL,
+                descripcion TEXT NOT NULL,
+                categoria VARCHAR(100) NOT NULL,
+                autor VARCHAR(150) NOT NULL,
+                fecha TIMESTAMPTZ NOT NULL DEFAULT NOW()
+              );"
+
+      - run:
+          name: Ejecutar pruebas de integracion
+          command: |
+            docker compose exec -T api node - < jenkins/test-integration.js
+
+      - run:
+          name: Mostrar registros de contenedores
+          when: always
+          command: |
+            docker compose logs --no-color --tail=40 || true
+
+      - run:
+          name: Limpiar entorno de pruebas
+          when: always
+          command: |
+            docker compose down -v --remove-orphans || true
+
+workflows:
+  nexonews-ci:
+    jobs:
+      - build-and-test
